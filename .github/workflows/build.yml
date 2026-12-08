@@ -1,0 +1,184 @@
+import javax.microedition.midlet.*;
+import javax.microedition.lcdui.*;
+import javax.microedition.io.*;
+import java.io.*;
+
+public class ChatApp extends MIDlet implements CommandListener, Runnable {
+    // ===== শুধু নিচের ৩টি লাইন নিজের মতো বদলে নিন =====
+    private static final String SERVER = "http://mychat.xxxx.workers.dev";
+    private static final String PIN = "123456";
+    private static final String MY_NAME = "Nokia";
+    // ====================================================
+
+    private Display display;
+    private Form chatForm;
+    private StringItem statusItem;
+    private StringItem msgItem;
+    private TextBox inputBox;
+
+    private Command cmdWrite = new Command("Write", Command.OK, 1);
+    private Command cmdRefresh = new Command("Refresh", Command.SCREEN, 2);
+    private Command cmdExit = new Command("Exit", Command.EXIT, 3);
+    private Command cmdSend = new Command("Send", Command.OK, 1);
+    private Command cmdBack = new Command("Back", Command.BACK, 2);
+
+    private volatile boolean running = false;
+    private String lastContent = "";
+
+    public ChatApp() {
+        chatForm = new Form("Private Chat");
+        statusItem = new StringItem("", "Connecting...\n");
+        msgItem = new StringItem("", "");
+        chatForm.append(statusItem);
+        chatForm.append(msgItem);
+        chatForm.addCommand(cmdWrite);
+        chatForm.addCommand(cmdRefresh);
+        chatForm.addCommand(cmdExit);
+        chatForm.setCommandListener(this);
+
+        inputBox = new TextBox("Write Message", "", 300, TextField.ANY);
+        inputBox.addCommand(cmdSend);
+        inputBox.addCommand(cmdBack);
+        inputBox.setCommandListener(this);
+    }
+
+    public void startApp() {
+        if (display == null) {
+            display = Display.getDisplay(this);
+            display.setCurrent(chatForm);
+        }
+        if (!running) {
+            running = true;
+            new Thread(this).start();
+        }
+    }
+
+    public void pauseApp() {
+        running = false;
+    }
+
+    public void destroyApp(boolean unconditional) {
+        running = false;
+        notifyDestroyed();
+    }
+
+    public void commandAction(Command c, Displayable d) {
+        if (c == cmdExit) {
+            destroyApp(true);
+        } else if (c == cmdWrite) {
+            inputBox.setString("");
+            display.setCurrent(inputBox);
+        } else if (c == cmdBack) {
+            display.setCurrent(chatForm);
+        } else if (c == cmdRefresh) {
+            new Thread(new Runnable() {
+                public void run() { fetchMessages(false); }
+            }).start();
+        } else if (c == cmdSend) {
+            final String text = inputBox.getString().trim();
+            display.setCurrent(chatForm);
+            if (text.length() > 0) {
+                statusItem.setText("Sending...\n");
+                new Thread(new Runnable() {
+                    public void run() { sendMessage(text); }
+                }).start();
+            }
+        }
+    }
+
+    public void run() {
+        while (running) {
+            fetchMessages(true);
+            try { Thread.sleep(7000); } catch (InterruptedException e) {}
+        }
+    }
+
+    private void fetchMessages(boolean auto) {
+        String url = SERVER + "/j2me?k=" + urlEncode(PIN) + "&t=" + System.currentTimeMillis();
+        String res = httpGet(url);
+        if (res == null) {
+            statusItem.setText("Offline / Connection Error\n");
+            return;
+        }
+        if (res.startsWith("ERR:")) {
+            statusItem.setText(res + "\n");
+            return;
+        }
+        statusItem.setText("Online\n");
+        if (!res.equals(lastContent)) {
+            boolean isNew = (lastContent.length() > 0);
+            lastContent = res;
+            msgItem.setText(res);
+            if (isNew && auto) {
+                try {
+                    display.vibrate(250);
+                    AlertType.CONFIRMATION.playSound(display);
+                } catch (Exception e) {}
+            }
+        }
+    }
+
+    private void sendMessage(String text) {
+        String url = SERVER + "/j2me?k=" + urlEncode(PIN)
+            + "&u=" + urlEncode(MY_NAME)
+            + "&m=" + urlEncode(text)
+            + "&t=" + System.currentTimeMillis();
+        String res = httpGet(url);
+        if (res == null || res.startsWith("ERR:")) {
+            statusItem.setText("Send failed! " + (res == null ? "" : res) + "\n");
+        } else {
+            statusItem.setText("Sent!\n");
+            lastContent = res;
+            msgItem.setText(res);
+        }
+    }
+
+    private String httpGet(String url) {
+        HttpConnection conn = null;
+        InputStream is = null;
+        try {
+            conn = (HttpConnection) Connector.open(url);
+            conn.setRequestMethod(HttpConnection.GET);
+            conn.setRequestProperty("User-Agent", "NokiaAsha210");
+            conn.setRequestProperty("Connection", "close");
+            int code = conn.getResponseCode();
+            if (code != HttpConnection.HTTP_OK) {
+                return "ERR: HTTP " + code;
+            }
+            is = conn.openInputStream();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return new String(baos.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { if (is != null) is.close(); } catch (Exception e) {}
+            try { if (conn != null) conn.close(); } catch (Exception e) {}
+        }
+    }
+
+    private String urlEncode(String s) {
+        StringBuffer sb = new StringBuffer();
+        byte[] bytes;
+        try { bytes = s.getBytes("UTF-8"); } catch (Exception e) { bytes = s.getBytes(); }
+        for (int i = 0; i < bytes.length; i++) {
+            int b = bytes[i] & 0xFF;
+            if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.') {
+                sb.append((char) b);
+            } else if (b == ' ') {
+                sb.append("%20");
+            } else {
+                sb.append('%');
+                String hex = Integer.toHexString(b).toUpperCase();
+                if (hex.length() < 2) sb.append('0');
+                sb.append(hex);
+            }
+        }
+        return sb.toString();
+    }
+}
